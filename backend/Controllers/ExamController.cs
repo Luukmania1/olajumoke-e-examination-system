@@ -1,56 +1,120 @@
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
-using backend.Data;
-using backend.Models;
-using backend.Services;
 using System.Collections.Generic;
 using System.Linq;
 using System.Threading.Tasks;
 
-namespace backend.Controllers
+[ApiController]
+[Route("api/[controller]")]
+public class ExamController : ControllerBase
 {
-    [ApiController]
-    [Route("api/[controller]")]
-    public class ExamController : ControllerBase
+    private readonly ApplicationDbContext _db;
+
+    public ExamController(ApplicationDbContext db)
     {
-        private readonly ApplicationDbContext _context;
-        private readonly IGradingService _gradingService;
+        _db = db;
+    }
 
-        public ExamController(ApplicationDbContext context, IGradingService gradingService)
+    // 3 & 4. Validate Student Matriculation Number against Admin Database
+    [HttpPost("login/student")]
+    public async Task<IActionResult> StudentLogin([FromBody] StudentLoginDto dto)
+    {
+        var student = await _db.Students.FirstOrDefaultAsync(s => s.MatricNumber == dto.MatricNumber);
+        if (student == null)
         {
-            _context = context;
-            _gradingService = gradingService;
+            return BadRequest(new { message = "Invalid Matriculation Number. Contact Admin for registration." });
         }
 
-        [HttpGet("dashboard-stats")]
-        public async Task<IActionResult> GetStats()
-        {
-            var coursesCount = await _context.Courses.CountAsync();
-            var questionsCount = await _context.Questions.CountAsync();
-            var studentsCount = await _context.Results.Select(r => r.StudentId).Distinct().CountAsync();
-            var examsCount = await _context.Exams.CountAsync();
+        return Ok(new { 
+            student.Id, 
+            student.FullName, 
+            student.MatricNumber, 
+            student.Department 
+        });
+    }
 
-            return Ok(new {
-                courses = coursesCount,
-                questions = questionsCount,
-                students = studentsCount,
-                exams = examsCount
-            });
-        }
+    // 2 & 5. Fetch Questions for Student Exam (Hides the Correct Answer field)
+    [HttpGet("questions/{courseId}")]
+    public async Task<IActionResult> GetStudentQuestions(int courseId)
+    {
+        var questions = await _db.Questions
+            .Where(q => q.CourseId == courseId)
+            .Select(q => new {
+                q.Id,
+                q.QuestionText,
+                q.OptionA,
+                q.OptionB,
+                q.OptionC,
+                q.OptionD
+                // Note: CorrectAnswer is deliberately excluded here so students cannot inspect it
+            })
+            .ToListAsync();
 
-        [HttpPost("submit")]
-        public async Task<IActionResult> SubmitExam([FromQuery] int examId, [FromBody] Dictionary<int, string> answers)
+        return Ok(questions);
+    }
+
+    // 5. Admin: Create Question with Options A, B, C, D & Correct Answer Key
+    [HttpPost("admin/questions")]
+    public async Task<IActionResult> CreateQuestion([FromBody] QuestionDto dto)
+    {
+        var question = new Question
         {
-            try
-            {
-                string studentId = "NOU254200465"; 
-                var outcome = await _gradingService.GradeSubmissionAsync(studentId, examId, answers);
-                return Ok(outcome);
-            }
-            catch (System.ArgumentException ex)
-            {
-                return NotFound(ex.Message);
-            }
-        }
+            CourseId = dto.CourseId,
+            QuestionText = dto.QuestionText,
+            OptionA = dto.OptionA,
+            OptionB = dto.OptionB,
+            OptionC = dto.OptionC,
+            OptionD = dto.OptionD,
+            CorrectAnswer = dto.CorrectAnswer.ToUpper() // 'A', 'B', 'C', or 'D'
+        };
+
+        _db.Questions.Add(question);
+        await _db.SaveChangesAsync();
+        return Ok(new { message = "Question set successfully." });
+    }
+
+    // 3. Admin: Register Student
+    [HttpPost("admin/students")]
+    public async Task<IActionResult> RegisterStudent([FromBody] Student student)
+    {
+        var exists = await _db.Students.AnyAsync(s => s.MatricNumber == student.MatricNumber);
+        if (exists) return BadRequest(new { message = "Matriculation Number already registered." });
+
+        _db.Students.Add(student);
+        await _db.SaveChangesAsync();
+        return Ok(student);
+    }
+
+    // 7. Admin: Add & Delete Courses
+    [HttpPost("admin/courses")]
+    public async Task<IActionResult> AddCourse([FromBody] Course course)
+    {
+        _db.Courses.Add(course);
+        await _db.SaveChangesAsync();
+        return Ok(course);
+    }
+
+    [HttpDelete("admin/courses/{id}")]
+    public async Task<IActionResult> DeleteCourse(int id)
+    {
+        var course = await _db.Courses.FindAsync(id);
+        if (course == null) return NotFound();
+
+        _db.Courses.Remove(course);
+        await _db.SaveChangesAsync();
+        return Ok(new { message = "Course deleted successfully." });
+    }
+
+    // 6. Admin: Edit Student Grades
+    [HttpPut("admin/grades/{resultId}")]
+    public async Task<IActionResult> UpdateGrade(int resultId, [FromBody] GradeUpdateDto dto)
+    {
+        var result = await _db.ExamResults.FindAsync(resultId);
+        if (result == null) return NotFound();
+
+        result.Score = dto.NewScore;
+        result.Grade = dto.NewGrade;
+        await _db.SaveChangesAsync();
+        return Ok(new { message = "Grade updated successfully." });
     }
 }
